@@ -1,0 +1,163 @@
+# =====================================================================
+# Pipeline de Azure DevOps: compila y prueba las dos APIs en cada push
+# o pull request a main.
+#
+#   Etapa "Compilar y probar" (en paralelo, sin bases de datos):
+#     - Node:  api-node (tsc + vitest) y migracion (tsc + vitest)
+#     - .NET:  api-dotnet (dotnet build + dotnet test con SQLite)
+#   Etapa "Integración con Oracle":
+#     - levanta Oracle Free en Docker dentro del agente, instala el
+#       esquema (tablas, paquete, triggers) y corre las pruebas de la API
+#       de Node contra Oracle real.
+#
+# Los resultados de pruebas se publican en la pestaña "Tests" del run.
+# =====================================================================
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+variables:
+  nodeVersion: '24.x'
+  dotnetVersion: '8.x'
+  buildConfiguration: 'Release'
+
+stages:
+  - stage: CompilarYProbar
+    displayName: 'Compilar y probar'
+    jobs:
+      - job: Node
+        displayName: 'API Node + migración (TypeScript)'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: NodeTool@0
+            displayName: 'Instalar Node $(nodeVersion)'
+            inputs:
+              versionSpec: '$(nodeVersion)'
+
+          - script: npm ci
+            displayName: 'api-node: instalar dependencias (npm ci)'
+            workingDirectory: api-node
+
+          - script: npm run build
+            displayName: 'api-node: compilar TypeScript'
+            workingDirectory: api-node
+
+          - script: npx vitest run test/unit --reporter=default --reporter=junit --outputFile=test-results.xml
+            displayName: 'api-node: pruebas unitarias'
+            workingDirectory: api-node
+
+          - script: npm ci && npm run build && npx vitest run --reporter=default --reporter=junit --outputFile=test-results.xml
+            displayName: 'migracion: compilar y probar'
+            workingDirectory: migracion
+
+          - task: PublishTestResults@2
+            displayName: 'Publicar resultados de pruebas (JUnit)'
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/test-results.xml'
+              testRunTitle: 'Node'
+
+      - job: DotNet
+        displayName: 'API ASP.NET Core (C#)'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: UseDotNet@2
+            displayName: 'Instalar .NET SDK $(dotnetVersion)'
+            inputs:
+              packageType: 'sdk'
+              version: '$(dotnetVersion)'
+
+          - script: dotnet restore api-dotnet/CajaApi.sln
+            displayName: 'Restaurar paquetes NuGet'
+
+          - script: dotnet build api-dotnet/CajaApi.sln --configuration $(buildConfiguration) --no-restore
+            displayName: 'Compilar'
+
+          - script: >
+              dotnet test api-dotnet/CajaApi.sln --configuration $(buildConfiguration) --no-build
+              --logger trx --results-directory $(Agent.TempDirectory)/TestResults
+            displayName: 'Pruebas (xUnit)'
+
+          - task: PublishTestResults@2
+            displayName: 'Publicar resultados de pruebas (TRX)'
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: 'VSTest'
+              testResultsFiles: '$(Agent.TempDirectory)/TestResults/*.trx'
+              testRunTitle: '.NET'
+
+  - stage: IntegracionOracle
+    displayName: 'Integración con Oracle'
+    dependsOn: CompilarYProbar
+    jobs:
+      - job: OracleReal
+        displayName: 'API Node contra Oracle Free (Docker)'
+        pool:
+          vmImage: 'ubuntu-latest'
+        variables:
+          # Clave desechable: la base vive solo durante este job.
+          oraclePassword: 'Ci_$(Build.BuildId)_Caja'
+        steps:
+          - script: |
+              docker run -d --name oracle -p 1521:1521 \
+                -e ORACLE_PASSWORD='$(oraclePassword)' \
+                -e APP_USER=caja -e APP_USER_PASSWORD='$(oraclePassword)' \
+                gvenzl/oracle-free:23-slim
+              # Espera hasta 5 minutos a que la base acepte conexiones.
+              for i in $(seq 1 60); do
+                if docker logs oracle 2>&1 | grep -q 'DATABASE IS READY TO USE'; then exit 0; fi
+                sleep 5
+              done
+              docker logs oracle; exit 1
+            displayName: 'Levantar Oracle Free en Docker'
+
+          - script: |
+              docker cp oracle/. oracle:/tmp/esquema
+              docker exec -i oracle bash -c "cd /tmp/esquema && sqlplus -S -L caja/'$(oraclePassword)'@//localhost/FREEPDB1" <<'SQL'
+              WHENEVER SQLERROR EXIT FAILURE
+              @01_tablas.sql
+              @02_paquete_caja.sql
+              @03_triggers_auditoria.sql
+              -- Un paquete con errores de compilación NO dispara SQLERROR
+              -- (queda creado pero INVALID), así que lo comprobamos a mano.
+              DECLARE
+                v_invalidos NUMBER;
+              BEGIN
+                SELECT COUNT(*) INTO v_invalidos FROM user_objects WHERE status <> 'VALID';
+                IF v_invalidos > 0 THEN
+                  RAISE_APPLICATION_ERROR(-20999, v_invalidos || ' objeto(s) inválido(s)');
+                END IF;
+              END;
+              /
+              EXIT
+              SQL
+            displayName: 'Instalar esquema de caja (tablas, paquete, triggers)'
+
+          - task: NodeTool@0
+            inputs:
+              versionSpec: '$(nodeVersion)'
+
+          - script: |
+              npm ci
+              npx vitest run test/integration --reporter=default --reporter=junit --outputFile=test-results.xml
+            displayName: 'Pruebas de integración contra Oracle'
+            workingDirectory: api-node
+            env:
+              ORACLE_USER: caja
+              ORACLE_PASSWORD: $(oraclePassword)
+              ORACLE_CONNECT_STRING: localhost:1521/FREEPDB1
+
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: 'api-node/test-results.xml'
+              testRunTitle: 'Integración Oracle'

@@ -1,0 +1,25 @@
+### Peticiones de ejemplo (Visual Studio o VS Code con REST Client)
+@CajaApi = http://localhost:5085
+
+GET {{CajaApi}}/health
+
+###
+POST {{CajaApi}}/api/cajas
+Content-Type: application/json
+
+{ "institutionId": 1, "businessDate": "2026-12-17", "openingCents": 10000, "user": "cajera" }
+
+###
+POST {{CajaApi}}/api/cajas/1/movimientos
+Content-Type: application/json
+
+{ "kind": "INCOME", "method": "CASH", "amountCents": 35000, "concept": "Pensión", "user": "cajera" }
+
+###
+GET {{CajaApi}}/api/cajas/1/movimientos
+
+###
+POST {{CajaApi}}/api/cajas/1/cierre
+Content-Type: application/json
+
+{ "countedCents": 45000, "user": "cajera" }
