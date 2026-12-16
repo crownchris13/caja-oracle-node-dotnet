@@ -1,5 +1,7 @@
 # Portafolio: Caja diaria en Oracle, Node.js y .NET
 
+[![CI](https://github.com/crownchris13/caja-oracle-node-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/crownchris13/caja-oracle-node-dotnet/actions/workflows/ci.yml)
+
 Proyecto de práctica para un puesto de **analista programador**. Es una
 **caja diaria** simplificada, inspirada en el módulo de caja de un sistema
 escolar real que desarrollé en PHP/Laravel. La idea es mostrar la misma
@@ -11,7 +13,7 @@ lógica de negocio hecha con varias tecnologías:
 | [`api-node/`](api-node/) | **TypeScript + Node.js + node-oracledb** | API REST que llama al paquete PL/SQL |
 | [`api-dotnet/`](api-dotnet/) | **C# + ASP.NET Core 8 + Entity Framework Core** sobre MySQL | La misma API, con la lógica en C# |
 | [`migracion/`](migracion/) | TypeScript, mysql2, node-oracledb | **Migración de datos** de MySQL a Oracle por lotes |
-| [`azure-pipelines.yml`](azure-pipelines.yml) | **Azure DevOps** | Compila y prueba todo en cada push |
+| [`azure-pipelines.yml`](azure-pipelines.yml) y [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | **Azure DevOps** y **GitHub Actions** | Compila y prueba todo en cada push, incluido Oracle real en Docker |
 
 ---
 
@@ -188,7 +190,7 @@ en vez de duplicar.
 
 ---
 
-## 6. Azure DevOps (`azure-pipelines.yml`)
+## 6. Integración continua: Azure DevOps y GitHub Actions
 
 - **Etapa 1, en paralelo:** Node (compila TypeScript y corre vitest en la
   API y en la migración) y .NET (`dotnet build` + `dotnet test`). Publica
@@ -196,6 +198,22 @@ en vez de duplicar.
 - **Etapa 2:** levanta **Oracle Free en Docker** dentro del agente, instala
   tablas, paquete y triggers con SQL*Plus, falla si algún objeto queda
   `INVALID` y corre las pruebas de integración de Node contra Oracle real.
+
+El mismo pipeline está escrito dos veces. [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+es el que corre de verdad en cada push (ver la insignia de arriba y la pestaña
+*Actions*): en el primer run pasaron los tres jobs en menos de 2 minutos,
+incluidas las pruebas contra Oracle. [`azure-pipelines.yml`](azure-pipelines.yml) es
+su versión para Azure DevOps; para correrlo hace falta una organización de
+Azure DevOps, que hoy Microsoft exige vincular a una suscripción de Azure.
+
+| Azure Pipelines | GitHub Actions |
+|---|---|
+| `stages` → `jobs` → `steps` | `jobs` → `steps` |
+| `dependsOn` | `needs` |
+| `task: NodeTool@0` / `UseDotNet@2` | `uses: actions/setup-node` / `actions/setup-dotnet` |
+| `PublishTestResults@2` (pestaña *Tests*) | `actions/upload-artifact` (resultados JUnit y TRX) |
+| `pool: vmImage: ubuntu-latest` | `runs-on: ubuntu-latest` |
+| Variables `$(...)` | Expresiones `${{ ... }}` y `env` |
 
 ---
 
